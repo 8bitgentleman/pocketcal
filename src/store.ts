@@ -857,49 +857,58 @@ export const useStore = create<AppState>((set, get) => ({
 
 	cleanupWeekendPTOEntries: () => {
 		set((state) => {
-			let hasChanges = false;
+			let anyChanges = false;
 			const updatedGroups = state.eventGroups.map((group) => {
 				if (!group.ptoConfig?.isEnabled || !group.ptoEntries) {
 					return group;
 				}
 
-				// Filter out PTO entries that fall on weekends
+				let groupHasChanges = false;
+				const removedDateStrs = new Set<string>();
+
+				// Filter out PTO entries where ALL days are weekends (no valid workdays)
 				const validPTOEntries = group.ptoEntries.filter((entry) => {
 					const startDate = parseISO(entry.startDate);
 					const endDate = parseISO(entry.endDate);
-					
-					// Check if any day in the entry range is a weekend
+
 					const dates = eachDayOfInterval({ start: startDate, end: endDate });
-					const hasWeekendDays = dates.some(date => isWeekend(date));
-					
-					if (hasWeekendDays) {
-						console.log(`Removing PTO entry with weekend days: ${entry.startDate} - ${entry.endDate}`);
-						hasChanges = true;
+					const hasAnyWeekday = dates.some(date => !isWeekend(date));
+
+					if (!hasAnyWeekday) {
+						console.log(`Removing PTO entry entirely on weekends: ${entry.startDate} - ${entry.endDate}`);
+						groupHasChanges = true;
+						// Collect all dates in this entry's range for range cleanup
+						dates.forEach(date => {
+							removedDateStrs.add(formatISO(date, { representation: "date" }));
+						});
 						return false; // Remove this entry
 					}
 					return true; // Keep this entry
 				});
 
-				// Also remove corresponding calendar ranges for deleted PTO entries
-				const validRanges = group.ranges.filter((range) => {
-					// Keep the range if there's a corresponding valid PTO entry
-					return validPTOEntries.some(entry => 
-						entry.startDate === range.start && entry.endDate === range.end
-					) || 
-					// Or if this range doesn't correspond to any PTO entry (regular calendar entry)
-					!(group.ptoEntries || []).some(entry => 
-						entry.startDate === range.start && entry.endDate === range.end
-					);
-				});
+				// Remove single-day calendar ranges whose date falls within a removed PTO entry
+				const validRanges = groupHasChanges
+					? group.ranges.filter((range) => {
+						// Single-day ranges matching a removed PTO date should be removed
+						if (range.start === range.end && removedDateStrs.has(range.start)) {
+							return false;
+						}
+						return true;
+					})
+					: group.ranges;
 
-				return hasChanges ? {
-					...group,
-					ptoEntries: validPTOEntries,
-					ranges: validRanges
-				} : group;
+				if (groupHasChanges) {
+					anyChanges = true;
+					return {
+						...group,
+						ptoEntries: validPTOEntries,
+						ranges: validRanges
+					};
+				}
+				return group;
 			});
 
-			if (hasChanges) {
+			if (anyChanges) {
 				console.log('Cleaned up weekend PTO entries');
 				return { eventGroups: updatedGroups };
 			}

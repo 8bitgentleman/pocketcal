@@ -3,8 +3,9 @@
  * Functions for exporting PTO data in various formats
  */
 
-import { format } from "date-fns";
+import { format, isWeekend } from "date-fns";
 import { PTOEntry, PTOConfig } from "./ptoUtils";
+import { isHolidayFromISODate } from "../constants/holidays";
 
 export interface ExportData {
   ptoEntries: PTOEntry[];
@@ -65,8 +66,15 @@ export const exportPTODataAsCSV = (
     const endDate = new Date(endYear, endMonth - 1, endDay);
 
     for (let date = new Date(startDate); date <= endDate; date.setDate(date.getDate() + 1)) {
+      const dateStr = format(date, 'yyyy-MM-dd');
+
+      // Skip weekends and holidays (matches calculateTotalPTOHours logic)
+      if (isWeekend(date) || isHolidayFromISODate(dateStr)) {
+        continue;
+      }
+
       rows.push([
-        format(date, 'yyyy-MM-dd'),
+        dateStr,
         entry.hoursPerDay.toString(),
         entry.name || '',
         (entry.hoursPerDay / 8).toString() // Day fraction for ADP

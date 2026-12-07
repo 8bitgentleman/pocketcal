@@ -206,7 +206,7 @@ const Calendar: React.FC = () => {
 	// Click state - use refs for synchronous access
 	const clickedDateRef = useRef<Date | null>(null);
 	const longPressTimerRef = useRef<number | null>(null);
-	const [isLongPress, setIsLongPress] = useState(false);
+	const isLongPressRef = useRef(false);
 	// Tooltip state
 	const [tooltip, setTooltip] = useState<{ content: string; x: number; y: number } | null>(null);
 	const calendarGridRef = useRef<HTMLDivElement>(null);
@@ -402,9 +402,9 @@ const Calendar: React.FC = () => {
 		}
 
 		// Start long-press timer (500ms)
-		setIsLongPress(false);
+		isLongPressRef.current = false;
 		longPressTimerRef.current = window.setTimeout(() => {
-			setIsLongPress(true);
+			isLongPressRef.current = true;
 			longPressTimerRef.current = null;
 
 			if (freshIsPTOEnabled) {
@@ -440,7 +440,7 @@ const Calendar: React.FC = () => {
 	const handleMouseUp = useCallback(() => {
 		console.log('=== MOUSE UP ===');
 		console.log('clickedDateRef.current:', clickedDateRef.current);
-		console.log('isLongPress:', isLongPress);
+		console.log('isLongPress:', isLongPressRef.current);
 		console.log('current selectedGroupId:', selectedGroupId);
 
 		// Clear long-press timer if it's still running
@@ -450,9 +450,9 @@ const Calendar: React.FC = () => {
 		}
 
 		// If this was a long press, don't do anything (modal already opened)
-		if (isLongPress) {
+		if (isLongPressRef.current) {
 			console.log('Was long press, modal opened');
-			setIsLongPress(false);
+			isLongPressRef.current = false;
 			clickedDateRef.current = null;
 			return;
 		}
@@ -511,7 +511,7 @@ const Calendar: React.FC = () => {
 		}
 
 		clickedDateRef.current = null;
-	}, [isLongPress, selectedGroupId, handlePTOToggle, addDateRange, deleteDateRange]);
+	}, [selectedGroupId, handlePTOToggle, addDateRange, deleteDateRange]);
 
 	useEffect(() => {
 		const handleGlobalMouseUp = () => {
@@ -550,84 +550,94 @@ const Calendar: React.FC = () => {
 
 		if (!dateInfo) return null; // No events on this date
 
-		// Build PTO text if present
-		let ptoText = "";
-		if (selectedGroupId && isPTOEnabled && dateInfo.ptoEntry) {
-			const ptoEntry = dateInfo.ptoEntry;
-			const hourText = ptoEntry.hoursPerDay === 2 ? "Quarter Day" :
-							ptoEntry.hoursPerDay === 4 ? "Half Day" : "Full Day";
-			const nameText = ptoEntry.name ? ` - ${ptoEntry.name}` : "";
-			const dayText = ptoEntry.startDate === ptoEntry.endDate ? "" :
-							` (${ptoEntry.startDate} to ${ptoEntry.endDate})`;
-			ptoText = `PTO: ${hourText} (${ptoEntry.hoursPerDay}h)${nameText}${dayText}`;
-		}
-
-		// Read fresh groups from store to avoid stale descriptions
+		// Read fresh data from store to avoid stale descriptions
 		const freshGroups = useStore.getState().getAllDisplayGroups();
+		const freshPTOEntries = selectedGroupId && isPTOEnabled
+			? useStore.getState().getSelectedGroupPTOEntries()
+			: [];
+
+		// Find fresh PTO entry for this date
+		const freshPTOEntry = freshPTOEntries.find(entry => {
+			const start = parseISO(entry.startDate);
+			const end = parseISO(entry.endDate);
+			const dateObj = parseISO(dateStr);
+			return dateObj >= start && dateObj <= end;
+		});
+
 		const groupsWithEvent = dateInfo.groups.map(g =>
 			freshGroups.find(fg => fg.id === g.id) || g
 		);
 
-		if (groupsWithEvent.length > 0) {
-			let calendarText = "";
+		// Helper to format hours compactly
+		const formatHours = (hours: number): string => `${hours}hr`;
 
+		// Single source scenario: show "DESCRIPTION (Xhr)" or just name
+		const hasSingleSource = (groupsWithEvent.length <= 1) &&
+			!(freshPTOEntry && groupsWithEvent.length > 0);
+
+		if (hasSingleSource) {
+			// Only PTO
+			if (freshPTOEntry && groupsWithEvent.length === 0) {
+				return freshPTOEntry.name
+					? `${freshPTOEntry.name} (${formatHours(freshPTOEntry.hoursPerDay)})`
+					: `PTO (${formatHours(freshPTOEntry.hoursPerDay)})`;
+			}
+
+			// Only one calendar
 			if (groupsWithEvent.length === 1) {
 				const group = groupsWithEvent[0];
-				const isSelected = group.id === selectedGroupId;
 				const isHoliday = group.name === "Unispace Holidays";
-				const prefix = isHoliday ? "" : (isSelected ? "" : "");
 
 				if (isHoliday) {
-					const holidayName = getHolidayFromISODate(formatISO(date, { representation: "date" }));
-					calendarText = `${prefix} ${holidayName || group.name}`;
+					const holidayName = getHolidayFromISODate(dateStr);
+					return holidayName || group.name;
 				} else {
-					// Check if this range has a description (using fresh group reference)
 					const range = findRangeForDate(date, group);
-					const descriptionText = range?.description ? ` - ${range.description}` : "";
-					calendarText = `${prefix} ${group.name}${isSelected ? "" : ""}${descriptionText}`;
+					return range?.description || group.name;
 				}
-			} else {
-				const holidayGroup = groupsWithEvent.find(g => g.name === "Unispace Holidays");
-				const selectedGroup = groupsWithEvent.find(g => g.id === selectedGroupId);
-				const otherGroups = groupsWithEvent.filter(g => g.id !== selectedGroupId && g.name !== "Unispace Holidays");
-
-				if (holidayGroup && selectedGroup) {
-					const holidayName = getHolidayFromISODate(formatISO(date, { representation: "date" }));
-					const range = findRangeForDate(date, selectedGroup);
-					const descriptionText = range?.description ? ` - ${range.description}` : "";
-					const others = otherGroups.length > 0 ? ` + ${otherGroups.map(g => g.name).join(", ")}` : "";
-					calendarText = `${holidayName || holidayGroup.name} + ${selectedGroup.name}${descriptionText}${others}`;
-				} else if (holidayGroup) {
-					const holidayName = getHolidayFromISODate(formatISO(date, { representation: "date" }));
-					const others = otherGroups.length > 0 ? ` + ${otherGroups.map(g => g.name).join(", ")}` : "";
-					calendarText = `${holidayName || holidayGroup.name}${others}`;
-				} else if (selectedGroup) {
-					const range = findRangeForDate(date, selectedGroup);
-					const descriptionText = range?.description ? ` - ${range.description}` : "";
-					const others = otherGroups.map(g => g.name).join(", ");
-					calendarText = `${selectedGroup.name}${descriptionText} + ${otherGroups.length} other${otherGroups.length > 1 ? 's' : ''}: ${others}`;
-				} else {
-					const groups = groupsWithEvent.map(g => g.name).join(", ");
-					calendarText = `Background events: ${groups}`;
-				}
-			}
-
-			// Combine PTO and calendar text
-			if (ptoText && calendarText) {
-				return `${ptoText} + ${calendarText}`;
-			} else if (ptoText) {
-				return ptoText;
-			} else {
-				return calendarText;
 			}
 		}
 
-		// Only PTO, no calendar events
-		if (ptoText) {
-			return ptoText;
+		// Multiple sources: build concise combined text
+		const parts: string[] = [];
+
+		// Add PTO info
+		if (freshPTOEntry) {
+			parts.push(freshPTOEntry.name
+				? `${freshPTOEntry.name} (${formatHours(freshPTOEntry.hoursPerDay)})`
+				: `PTO (${formatHours(freshPTOEntry.hoursPerDay)})`);
 		}
 
-		return null;
+		// Add calendar info
+		if (groupsWithEvent.length > 0) {
+			const holidayGroup = groupsWithEvent.find(g => g.name === "Unispace Holidays");
+			const nonHolidayGroups = groupsWithEvent.filter(g => g.name !== "Unispace Holidays");
+
+			if (holidayGroup) {
+				const holidayName = getHolidayFromISODate(dateStr);
+				parts.push(holidayName || holidayGroup.name);
+			}
+
+			if (nonHolidayGroups.length > 0) {
+				// Show selected group's description/name, then count of others
+				const selectedGroup = nonHolidayGroups.find(g => g.id === selectedGroupId);
+				const otherCount = nonHolidayGroups.length - (selectedGroup ? 1 : 0);
+
+				if (selectedGroup) {
+					const range = findRangeForDate(date, selectedGroup);
+					parts.push(range?.description || selectedGroup.name);
+				}
+
+				if (otherCount > 0) {
+					parts.push(`+${otherCount} calendar${otherCount > 1 ? 's' : ''}`);
+				} else if (!selectedGroup && nonHolidayGroups.length > 0) {
+					// No selected group, just show count of all calendars
+					parts.push(`${nonHolidayGroups.length} calendar${nonHolidayGroups.length > 1 ? 's' : ''}`);
+				}
+			}
+		}
+
+		return parts.length > 0 ? parts.join(" · ") : null;
 	};
 
 	const getDayClassName = (date: Date): string => {
